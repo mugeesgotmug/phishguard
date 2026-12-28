@@ -96,9 +96,8 @@ page a message sent you to.
 
 ## About me
 
-I'm **Mugees Khan**, a photographer, cinematographer and editor from
-Jaipur who also builds cybersecurity tools. This is part of a series of
-practical security projects I'm shipping in public.
+I'm **Mugees Khan**, a cybersecurity builder from Jaipur, India. This is
+part of a series of practical security projects I'm shipping in public.
 
 ⭐ If phishguard helps you spot a scam link, a star means a lot.
 
