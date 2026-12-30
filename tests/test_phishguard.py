@@ -35,3 +35,36 @@ def test_at_sign_flagged():
 def test_real_brand_domain_not_flagged_for_brand():
     r = analyse("https://www.paypal.com/signin")
     assert not any("Mentions" in f.reason for f in r.findings)
+
+
+def test_leetspeak_brand_lookalike_flagged():
+    r = analyse("https://paypa1.com/login")
+    assert any("imitates 'paypal'" in f.reason for f in r.findings)
+
+
+def test_digit_brand_lookalike_flagged():
+    r = analyse("https://g00gle.com/accounts")
+    assert any("imitates 'google'" in f.reason for f in r.findings)
+
+
+def test_letter_pair_brand_lookalike_flagged():
+    r = analyse("https://rnicrosoft.com/login")
+    assert any("imitates 'microsoft'" in f.reason for f in r.findings)
+
+
+def test_cyrillic_homograph_flagged():
+    # The "а" below is Cyrillic, not Latin — the classic homograph trick.
+    r = analyse("https://pаypal.com/login")
+    assert r.score >= 30
+    assert any("imitates 'paypal'" in f.reason for f in r.findings)
+
+
+def test_punycode_decoded_and_flagged():
+    r = analyse("https://xn--pple-43d.com/login")
+    assert any("decodes to" in f.reason for f in r.findings)
+
+
+def test_real_brand_not_flagged_as_lookalike():
+    r = analyse("https://www.microsoft.com/en-in")
+    assert not any("imitates" in f.reason for f in r.findings)
+    assert r.score == 0

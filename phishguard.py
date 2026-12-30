@@ -17,6 +17,7 @@ import ipaddress
 import json
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import urlparse, unquote
 
@@ -41,6 +42,26 @@ URGENCY_WORDS = [
     "update", "login", "signin", "account", "password", "otp",
     "kyc", "refund", "prize", "winner", "free",
 ]
+
+# Characters attackers swap in to imitate a brand name at a glance.
+# Digit/symbol lookalikes ("paypa1", "g00gle") and common letter pairs
+# ("rnicrosoft" reads as "microsoft", "vvhatsapp" as "whatsapp").
+LEET_MAP = str.maketrans({
+    "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t",
+    "8": "b", "@": "a", "$": "s", "!": "i", "|": "l",
+})
+LETTER_PAIRS = [("rn", "m"), ("vv", "w"), ("cl", "d")]
+
+# Non-Latin characters that look identical to Latin letters, e.g. the
+# Cyrillic "а" in "pаypal.com". This is the classic homograph attack.
+CONFUSABLES = {
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x",
+    "у": "y", "к": "k", "м": "m", "н": "h", "т": "t", "в": "b",
+    "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d", "ɡ": "g",
+    "ο": "o", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v",
+    "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w",
+    "ａ": "a", "ｅ": "e", "ｏ": "o", "ｐ": "p", "ｌ": "l",
+}
 
 
 @dataclass
@@ -88,6 +109,76 @@ def _is_ip(host: str) -> bool:
         return False
 
 
+def _decode_punycode(host: str) -> str:
+    """Return the host with any xn-- labels decoded to Unicode."""
+    labels = []
+    for label in host.split("."):
+        if label.startswith("xn--"):
+            try:
+                labels.append(label.encode("ascii").decode("idna"))
+                continue
+            except (UnicodeError, ValueError):
+                pass
+        labels.append(label)
+    return ".".join(labels)
+
+
+def _normalise_lookalikes(text: str) -> str:
+    """Fold lookalike characters back to the letters they imitate."""
+    folded = "".join(CONFUSABLES.get(ch, ch) for ch in text.lower())
+    folded = folded.translate(LEET_MAP)
+    for pair, letter in LETTER_PAIRS:
+        folded = folded.replace(pair, letter)
+    return folded
+
+
+def _scripts_in(host: str) -> set[str]:
+    """Writing systems used in the host, e.g. {'LATIN', 'CYRILLIC'}."""
+    scripts = set()
+    for ch in host:
+        if ch.isalpha():
+            try:
+                scripts.add(unicodedata.name(ch).split()[0])
+            except ValueError:
+                pass
+    return scripts
+
+
+def _check_homographs(host: str, registrable: str, report: Report) -> None:
+    """Flag domains that imitate a brand with lookalike characters."""
+    decoded = _decode_punycode(host)
+
+    if decoded != host:
+        report.add(
+            25,
+            f"Punycode domain decodes to '{decoded}' — "
+            "lookalike characters can imitate a well-known brand",
+        )
+
+    scripts = _scripts_in(decoded)
+    if len(scripts) > 1:
+        report.add(
+            25,
+            "Domain mixes writing systems ("
+            + ", ".join(sorted(s.title() for s in scripts))
+            + ") — a classic homograph trick",
+        )
+
+    # If folding lookalikes back reveals a brand name that is not
+    # actually in the domain, someone is dressing up as that brand:
+    # paypa1.com, g00gle.com, rnicrosoft.com, pаypal.com …
+    folded = _normalise_lookalikes(decoded)
+    if folded != decoded:
+        for brand in BRAND_KEYWORDS:
+            if brand in folded and brand not in registrable:
+                report.add(
+                    30,
+                    f"Domain '{decoded}' imitates '{brand}' "
+                    "using lookalike characters",
+                )
+                break
+
+
 def analyse(raw_url: str) -> Report:
     url = raw_url.strip()
     if "://" not in url:
@@ -109,10 +200,10 @@ def analyse(raw_url: str) -> Report:
     if host in SHORTENERS:
         report.add(20, "URL shortener hides the real destination")
 
-    if host.startswith("xn--") or ".xn--" in host:
-        report.add(25, "Punycode domain — can imitate a well-known brand")
-
     labels = host.split(".")
+    registrable = ".".join(labels[-2:]) if len(labels) >= 2 else host
+    _check_homographs(host, registrable, report)
+
     if len(labels) >= 5:
         report.add(15, f"Unusually many subdomains ({len(labels) - 2})")
 
@@ -120,14 +211,13 @@ def analyse(raw_url: str) -> Report:
     if tld in SUSPICIOUS_TLDS:
         report.add(15, f"Top-level domain .{tld} is frequently abused for phishing")
 
-    if host.count("-") >= 3:
+    if _decode_punycode(host).count("-") >= 3:
         report.add(10, "Domain contains many hyphens, common in fake brand domains")
 
     if re.search(r"\d{4,}", host):
         report.add(10, "Domain contains a long run of digits")
 
     # Brand name appears somewhere other than the registrable domain.
-    registrable = ".".join(labels[-2:]) if len(labels) >= 2 else host
     haystack = (host + unquote(parsed.path)).lower()
     for brand in BRAND_KEYWORDS:
         if brand in haystack and brand not in registrable:
